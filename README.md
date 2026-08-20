@@ -8,6 +8,40 @@ Research basis: Anchor upstream repository `ZhFahim/anchor`, default branch `mai
 
 Run an MCP server next to Anchor so external assistants can list, search, read, create, update, import, and attach files to Anchor notes without exposing Anchor's database or private API directly.
 
+## Current Status
+
+First milestone is implemented:
+
+- Streamable HTTP MCP endpoint at `POST /mcp`.
+- Health endpoint at `GET /healthz`.
+- Read-only Anchor tools: `anchor_list_notes`, `anchor_search_notes`, `anchor_get_note`, `anchor_list_tags`, `anchor_list_attachments`.
+- Optional MCP bearer guard using `ANCHOR_MCP_TOKEN`.
+- Anchor API calls use `ANCHOR_TOKEN` and `ANCHOR_BASE_URL`.
+- Dockerfile is included.
+
+Write tools are intentionally not implemented yet.
+
+## Development
+
+On NixOS, use `nix-shell` for Node/npm commands:
+
+```bash
+nix-shell -p nodejs --run 'npm install'
+nix-shell -p nodejs --run 'npm run typecheck'
+nix-shell -p nodejs --run 'npm run build'
+```
+
+Run locally:
+
+```bash
+ANCHOR_BASE_URL=https://anchor.cri.su \
+ANCHOR_TOKEN=... \
+ANCHOR_MCP_TOKEN=... \
+nix-shell -p nodejs --run 'npm run dev'
+```
+
+The MCP endpoint is `http://localhost:8000/mcp`. If `ANCHOR_MCP_TOKEN` is set, callers must send `Authorization: Bearer <token>`.
+
 ## Deployment Model
 
 The intended stack has three services:
@@ -18,7 +52,7 @@ services:
     # Existing Anchor service.
 
   anchor-mcp:
-    # New MCP sidecar.
+    build: /path/to/anchor-mcp
     environment:
       ANCHOR_BASE_URL: http://anchor:3000
       ANCHOR_TOKEN: ${ANCHOR_TOKEN}
@@ -278,6 +312,14 @@ Phase 1 read tools:
 - `anchor_get_note(note_id)`
 - `anchor_list_tags()`
 - `anchor_list_attachments(note_id)`
+
+Implemented tool details:
+
+- `anchor_list_notes` supports `limit`, `offset`, `include_content`, and `tag_id`. Because Anchor only exposes limit-based listing, `offset + limit` must be at most 200.
+- `anchor_search_notes` supports `query`, `limit`, `include_content`, and `tag_id`.
+- `anchor_get_note` supports `note_id` and `include_content`.
+- `anchor_list_tags` takes no input.
+- `anchor_list_attachments` returns metadata only and does not download attachment bytes.
 
 Phase 2 write tools:
 

@@ -1,0 +1,158 @@
+import express, { type Request, type Response, type NextFunction } from "express";
+import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
+import { StreamableHTTPServerTransport } from "@modelcontextprotocol/sdk/server/streamableHttp.js";
+import { z } from "zod";
+import { AnchorApiError, AnchorClient } from "./anchorClient.js";
+import { loadConfig } from "./config.js";
+import { jsonText, shapeAttachments, shapeNote, shapeTags, summarizeNote } from "./shape.js";
+
+const config = loadConfig();
+const anchor = new AnchorClient(config.anchorBaseUrl, config.anchorToken);
+const server = new McpServer({ name: "anchor-mcp", version: "0.1.0" });
+
+server.registerTool(
+  "anchor_list_notes",
+  {
+    title: "List Anchor notes",
+    description: "List active non-archived Anchor notes. Content is omitted by default to keep responses compact.",
+    inputSchema: {
+      limit: z.number().int().min(1).max(200).default(50),
+      offset: z.number().int().min(0).max(199).default(0),
+      include_content: z.boolean().default(false),
+      tag_id: z.string().optional(),
+    },
+  },
+  async ({ limit, offset, include_content: includeContent, tag_id: tagId }) => {
+    const notes = await anchor.listNotes({ limit, offset, tagId });
+    return textResult({ notes: notes.map((note) => shapeNote(note, includeContent)) });
+  },
+);
+
+server.registerTool(
+  "anchor_search_notes",
+  {
+    title: "Search Anchor notes",
+    description: "Search Anchor notes by title or content using Anchor's built-in search query.",
+    inputSchema: {
+      query: z.string().min(1),
+      limit: z.number().int().min(1).max(200).default(25),
+      include_content: z.boolean().default(false),
+      tag_id: z.string().optional(),
+    },
+  },
+  async ({ query, limit, include_content: includeContent, tag_id: tagId }) => {
+    const notes = await anchor.listNotes({ search: query, limit, tagId });
+    return textResult({ query, notes: notes.map((note) => shapeNote(note, includeContent)) });
+  },
+);
+
+server.registerTool(
+  "anchor_get_note",
+  {
+    title: "Get Anchor note",
+    description: "Get one Anchor note by ID. Includes raw Anchor content by default.",
+    inputSchema: {
+      note_id: z.string().min(1),
+      include_content: z.boolean().default(true),
+    },
+  },
+  async ({ note_id: noteId, include_content: includeContent }) => {
+    const note = await anchor.getNote(noteId);
+    return textResult({ note: shapeNote(note, includeContent) });
+  },
+);
+
+server.registerTool(
+  "anchor_list_tags",
+  {
+    title: "List Anchor tags",
+    description: "List tags for the Anchor user represented by ANCHOR_TOKEN.",
+    inputSchema: {},
+  },
+  async () => {
+    const tags = await anchor.listTags();
+    return textResult({ tags: shapeTags(tags) });
+  },
+);
+
+server.registerTool(
+  "anchor_list_attachments",
+  {
+    title: "List Anchor note attachments",
+    description: "List attachment metadata for a note. Does not download file contents.",
+    inputSchema: {
+      note_id: z.string().min(1),
+    },
+  },
+  async ({ note_id: noteId }) => {
+    const note = summarizeNote(await anchor.getNote(noteId));
+    const attachments = await anchor.listAttachments(noteId);
+    return textResult({ note, attachments: shapeAttachments(attachments) });
+  },
+);
+
+const app = express();
+app.use(express.json({ limit: "2mb" }));
+
+app.get("/healthz", (_req, res) => {
+  res.json({ ok: true, service: "anchor-mcp" });
+});
+
+app.use("/mcp", authenticateMcp);
+
+app.post("/mcp", async (req, res) => {
+  const transport = new StreamableHTTPServerTransport({
+    sessionIdGenerator: undefined,
+  });
+  res.on("close", () => {
+    void transport.close();
+  });
+  await server.connect(transport);
+  await transport.handleRequest(req, res, req.body);
+});
+
+app.get("/mcp", (_req, res) => {
+  res.status(405).json({ error: "Use POST /mcp for Streamable HTTP MCP requests" });
+});
+
+app.delete("/mcp", (_req, res) => {
+  res.status(405).json({ error: "Session deletion is not supported in stateless mode" });
+});
+
+app.use((error: unknown, _req: Request, res: Response, _next: NextFunction) => {
+  const shaped = shapeError(error);
+  res.status(shaped.status).json({ error: shaped.message, details: shaped.details });
+});
+
+app.listen(config.port, config.host, () => {
+  console.log(`anchor-mcp listening on ${config.host}:${config.port}`);
+});
+
+function authenticateMcp(req: Request, res: Response, next: NextFunction): void {
+  if (!config.mcpToken) {
+    next();
+    return;
+  }
+  const header = req.header("authorization") ?? "";
+  if (header !== `Bearer ${config.mcpToken}`) {
+    res.status(401).json({ error: "Invalid MCP token" });
+    return;
+  }
+  next();
+}
+
+function textResult(value: unknown) {
+  return {
+    content: [{ type: "text" as const, text: jsonText(value) }],
+  };
+}
+
+function shapeError(error: unknown): { status: number; message: string; details?: string } {
+  if (error instanceof AnchorApiError) {
+    return { status: 502, message: error.message, details: error.body };
+  }
+  if (error instanceof Error) {
+    return { status: 500, message: error.message };
+  }
+  return { status: 500, message: "Unknown error" };
+}
