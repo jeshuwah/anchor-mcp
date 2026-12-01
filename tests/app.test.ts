@@ -1,0 +1,70 @@
+import { StreamableHTTPServerTransport } from "@modelcontextprotocol/sdk/server/streamableHttp.js";
+import request from "supertest";
+import { describe, expect, it } from "vitest";
+import { createApp, createMcpServer } from "../src/app.js";
+import type { Config } from "../src/config.js";
+
+const config: Config = {
+  anchorBaseUrl: "http://anchor.test:3000",
+  anchorToken: "anchor-secret",
+  mcpToken: "mcp-secret",
+  host: "127.0.0.1",
+  port: 8000,
+};
+
+const initialize = {
+  jsonrpc: "2.0", id: 1, method: "initialize",
+  params: { protocolVersion: "2025-06-18", capabilities: {}, clientInfo: { name: "test", version: "1" } },
+};
+
+function post(app: ReturnType<typeof createApp>) {
+  return request(app).post("/mcp").set("Authorization", "Bearer mcp-secret")
+    .set("Accept", "application/json, text/event-stream").send(initialize);
+}
+
+describe("createMcpServer", () => {
+  it("creates independent servers so requests cannot share a transport", async () => {
+    const first = createMcpServer({} as any);
+    const second = createMcpServer({} as any);
+    expect(first).not.toBe(second);
+
+    const firstTransport = new StreamableHTTPServerTransport({ sessionIdGenerator: undefined });
+    const secondTransport = new StreamableHTTPServerTransport({ sessionIdGenerator: undefined });
+    await first.connect(firstTransport);
+    await expect(first.connect(secondTransport)).rejects.toThrow(/Already connected/);
+    await second.connect(secondTransport);
+  });
+});
+
+describe("createApp", () => {
+  it("serves two concurrent MCP requests", async () => {
+    const app = createApp(config, {} as any);
+    const [first, second] = await Promise.all([post(app), post(app)]);
+    expect(first.status).toBe(200);
+    expect(second.status).toBe(200);
+    expect(JSON.stringify(first.body) + first.text).not.toContain("Already connected");
+  });
+
+  it("rejects a missing bearer token and leaves healthz public", async () => {
+    const app = createApp(config, {} as any);
+    expect((await request(app).post("/mcp").send(initialize)).status).toBe(401);
+    expect((await request(app).get("/healthz")).status).toBe(200);
+  });
+
+  it("keeps third-party note fields out of the default get_note result", async () => {
+    const app = createApp(config, {
+      getNote: async () => ({ id: "n1", title: "Shared", content: "secret", version: 1,
+        isPinned: false, isArchived: false, background: null, state: "active",
+        createdAt: "2026-01-01T00:00:00.000Z", updatedAt: "2026-01-01T00:00:00.000Z",
+        userId: "u1", tagIds: [], permission: "viewer",
+        sharedBy: { email: "bob@example.com" } }),
+    } as any);
+    const res = await request(app).post("/mcp").set("Authorization", "Bearer mcp-secret")
+      .set("Accept", "application/json, text/event-stream")
+      .send({ jsonrpc: "2.0", id: 2, method: "tools/call",
+        params: { name: "anchor_get_note", arguments: { note_id: "n1" } } });
+    expect(res.status).toBe(200);
+    expect(res.text).not.toContain("bob@example.com");
+    expect(res.text).not.toContain("secret");
+  });
+});
