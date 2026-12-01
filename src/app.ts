@@ -7,6 +7,7 @@ import { AnchorClient } from "./anchorClient.js";
 import type { Config } from "./config.js";
 import { shapeAnchorError } from "./errors.js";
 import { jsonText, shapeAttachments, shapeNote, shapeTags, summarizeNote } from "./shape.js";
+import { withSafeErrors } from "./toolErrors.js";
 
 export function createMcpServer(anchor: AnchorClient): McpServer {
   const server = new McpServer({ name: "anchor-mcp", version: "0.1.0" });
@@ -23,10 +24,10 @@ export function createMcpServer(anchor: AnchorClient): McpServer {
         tag_id: z.string().min(1).max(256).optional(),
       },
     },
-    async ({ limit, offset, include_content: includeContent, tag_id: tagId }) => {
+    withSafeErrors("anchor_list_notes", async ({ limit, offset, include_content: includeContent, tag_id: tagId }) => {
       const notes = await anchor.listNotes({ limit, offset, tagId });
       return textResult({ notes: notes.map((note) => shapeNote(note, includeContent)) });
-    },
+    }),
   );
 
   server.registerTool(
@@ -41,10 +42,10 @@ export function createMcpServer(anchor: AnchorClient): McpServer {
         tag_id: z.string().min(1).max(256).optional(),
       },
     },
-    async ({ query, limit, include_content: includeContent, tag_id: tagId }) => {
+    withSafeErrors("anchor_search_notes", async ({ query, limit, include_content: includeContent, tag_id: tagId }) => {
       const notes = await anchor.listNotes({ search: query, limit, tagId });
       return textResult({ query, notes: notes.map((note) => shapeNote(note, includeContent)) });
-    },
+    }),
   );
 
   server.registerTool(
@@ -57,10 +58,10 @@ export function createMcpServer(anchor: AnchorClient): McpServer {
         include_content: z.boolean().default(false),
       },
     },
-    async ({ note_id: noteId, include_content: includeContent }) => {
+    withSafeErrors("anchor_get_note", async ({ note_id: noteId, include_content: includeContent }) => {
       const note = await anchor.getNote(noteId);
       return textResult({ note: shapeNote(note, includeContent) });
-    },
+    }),
   );
 
   server.registerTool(
@@ -70,10 +71,10 @@ export function createMcpServer(anchor: AnchorClient): McpServer {
       description: "List tags for the Anchor user represented by ANCHOR_TOKEN.",
       inputSchema: {},
     },
-    async () => {
+    withSafeErrors("anchor_list_tags", async () => {
       const tags = await anchor.listTags();
       return textResult({ tags: shapeTags(tags) });
-    },
+    }),
   );
 
   server.registerTool(
@@ -85,11 +86,11 @@ export function createMcpServer(anchor: AnchorClient): McpServer {
         note_id: z.string().min(1).max(256),
       },
     },
-    async ({ note_id: noteId }) => {
+    withSafeErrors("anchor_list_attachments", async ({ note_id: noteId }) => {
       const note = summarizeNote(await anchor.getNote(noteId));
       const attachments = await anchor.listAttachments(noteId);
       return textResult({ note, attachments: shapeAttachments(attachments) });
-    },
+    }),
   );
 
   return server;
@@ -127,7 +128,10 @@ export function createApp(config: Config, anchor: AnchorClient) {
 
   app.use((error: unknown, _req: Request, res: Response, _next: NextFunction) => {
     const shaped = shapeAnchorError(error);
-    console.error("anchor-mcp request failed", { status: shaped.status, name: error instanceof Error ? error.name : "unknown" });
+    console.error("anchor-mcp request failed", {
+      status: shaped.status,
+      name: error instanceof Error ? error.name : "unknown",
+    });
     res.status(shaped.status).json({ error: shaped.message });
   });
 
@@ -153,4 +157,3 @@ function textResult(value: unknown) {
     content: [{ type: "text" as const, text: jsonText(value) }],
   };
 }
-

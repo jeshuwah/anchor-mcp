@@ -2,6 +2,7 @@ import { StreamableHTTPServerTransport } from "@modelcontextprotocol/sdk/server/
 import request from "supertest";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { createApp, createMcpServer } from "../src/app.js";
+import { AnchorApiError, AnchorClient } from "../src/anchorClient.js";
 import type { Config } from "../src/config.js";
 
 const config: Config = {
@@ -20,6 +21,17 @@ const initialize = {
 function post(app: ReturnType<typeof createApp>) {
   return request(app).post("/mcp").set("Authorization", "Bearer mcp-secret")
     .set("Accept", "application/json, text/event-stream").send(initialize);
+}
+
+function callTool(
+  app: ReturnType<typeof createApp>,
+  id: number,
+  name = "anchor_get_note",
+  args: Record<string, unknown> = { note_id: "n1" },
+) {
+  return request(app).post("/mcp").set("Authorization", "Bearer mcp-secret")
+    .set("Accept", "application/json, text/event-stream")
+    .send({ jsonrpc: "2.0", id, method: "tools/call", params: { name, arguments: args } });
 }
 
 afterEach(() => {
@@ -70,6 +82,13 @@ describe("createApp", () => {
     expect(res.status).toBe(200);
     expect(res.text).not.toContain("bob@example.com");
     expect(res.text).not.toContain("secret");
+
+    const withContent = await callTool(app, 4, "anchor_get_note", {
+      note_id: "n1", include_content: true,
+    });
+    expect(withContent.status).toBe(200);
+    expect(withContent.text).toContain("secret");
+    expect(withContent.text).not.toContain("bob@example.com");
   });
 
   it("rejects an overlong note id before calling Anchor", async () => {
@@ -90,5 +109,59 @@ describe("createApp", () => {
     expect(warn).toHaveBeenCalled();
     expect(JSON.stringify(warn.mock.calls)).toContain("/mcp");
     expect(JSON.stringify(warn.mock.calls)).not.toContain("mcp-secret");
+  });
+
+  it("does not leak an upstream error body through a tool result", async () => {
+    const errorLog = vi.spyOn(console, "error").mockImplementation(() => {});
+    const app = createApp(config, {
+      getNote: async () => {
+        throw new AnchorApiError("boom", 500, "SECRET STACK TRACE");
+      },
+    } as any);
+
+    const res = await callTool(app, 5);
+
+    expect(res.status).toBe(200);
+    expect(res.text).toContain("Anchor upstream request failed");
+    expect(res.text).not.toContain("SECRET STACK TRACE");
+    expect(JSON.stringify(errorLog.mock.calls)).toContain("anchor_get_note");
+    expect(JSON.stringify(errorLog.mock.calls)).toContain("500");
+    expect(JSON.stringify(errorLog.mock.calls)).not.toContain("SECRET STACK TRACE");
+  });
+
+  it("surfaces page-range validation as a tool error", async () => {
+    const app = createApp(config, new AnchorClient("http://127.0.0.1:1", "token"));
+
+    const res = await callTool(app, 6, "anchor_list_notes", { limit: 200, offset: 1 });
+
+    expect(res.status).toBe(200);
+    expect(res.text).toContain("offset + limit must be <= 200");
+  });
+
+  it("serves two overlapping tools/call requests", async () => {
+    let arrived = 0;
+    let release!: () => void;
+    const gate = new Promise<void>((resolve) => { release = resolve; });
+    const timeout = new Promise<void>((_resolve, reject) => {
+      setTimeout(() => reject(new Error("gate timeout")), 2_000);
+    });
+    const app = createApp(config, {
+      getNote: async () => {
+        arrived += 1;
+        if (arrived === 2) release();
+        await Promise.race([gate, timeout]);
+        return { id: "n1", title: "Shared", content: null, version: 1,
+          isPinned: false, isArchived: false, background: null, state: "active",
+          createdAt: "2026-01-01T00:00:00.000Z", updatedAt: "2026-01-01T00:00:00.000Z",
+          userId: "u1", tagIds: [], permission: "owner" };
+      },
+    } as any);
+
+    const [first, second] = await Promise.all([callTool(app, 7), callTool(app, 8)]);
+
+    expect(arrived).toBe(2);
+    expect(first.status).toBe(200);
+    expect(second.status).toBe(200);
+    expect(first.text + second.text).not.toContain("Already connected");
   });
 });
