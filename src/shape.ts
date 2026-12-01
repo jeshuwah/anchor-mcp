@@ -32,8 +32,16 @@ export function summarizeNote(note: AnchorNote): NoteSummary {
   };
 }
 
-export function shapeNote(note: AnchorNote, includeContent: boolean): NoteSummary | AnchorNote {
-  return includeContent ? note : summarizeNote(note);
+export interface NoteWithContent extends NoteSummary {
+  content: string | null;
+  background: string | null;
+}
+
+export function shapeNote(note: AnchorNote, includeContent: boolean): NoteSummary | NoteWithContent {
+  if (!includeContent) {
+    return summarizeNote(note);
+  }
+  return { ...summarizeNote(note), content: note.content, background: note.background };
 }
 
 export function shapeTags(tags: AnchorTag[]): AnchorTag[] {

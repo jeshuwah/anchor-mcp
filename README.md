@@ -15,9 +15,16 @@ First milestone is implemented:
 - Streamable HTTP MCP endpoint at `POST /mcp`.
 - Health endpoint at `GET /healthz`.
 - Read-only Anchor tools: `anchor_list_notes`, `anchor_search_notes`, `anchor_get_note`, `anchor_list_tags`, `anchor_list_attachments`.
-- Optional MCP bearer guard using `ANCHOR_MCP_TOKEN`.
+- Required MCP bearer guard using `ANCHOR_MCP_TOKEN`; startup fails when it is missing or empty.
 - Anchor API calls use `ANCHOR_TOKEN` and `ANCHOR_BASE_URL`.
 - Dockerfile is included.
+
+Hardening applied to this fork:
+
+- Note output is always an explicit allow-list; third-party share metadata (including email addresses) is never returned. `anchor_get_note` returns a summary by default and includes content only on request.
+- Each MCP request gets its own server instance, so concurrent tool calls cannot share a transport.
+- Upstream reads have a 10-second timeout and a 10 MB response cap. Upstream error bodies are never forwarded to callers.
+- Tool inputs are bounded to 256 characters, and `offset + limit` must be at most 200.
 
 Write tools are intentionally not implemented yet.
 
@@ -27,6 +34,7 @@ On NixOS, use `nix-shell` for Node/npm commands:
 
 ```bash
 nix-shell -p nodejs --run 'npm install'
+nix-shell -p nodejs --run 'npm test'
 nix-shell -p nodejs --run 'npm run typecheck'
 nix-shell -p nodejs --run 'npm run build'
 ```
@@ -40,7 +48,7 @@ ANCHOR_MCP_TOKEN=... \
 nix-shell -p nodejs --run 'npm run dev'
 ```
 
-The MCP endpoint is `http://localhost:8000/mcp`. If `ANCHOR_MCP_TOKEN` is set, callers must send `Authorization: Bearer <token>`.
+The MCP endpoint is `http://localhost:8000/mcp`. `ANCHOR_MCP_TOKEN` is required; callers must send `Authorization: Bearer <token>`.
 
 ## Deployment Model
 
@@ -317,7 +325,7 @@ Implemented tool details:
 
 - `anchor_list_notes` supports `limit`, `offset`, `include_content`, and `tag_id`. Because Anchor only exposes limit-based listing, `offset + limit` must be at most 200.
 - `anchor_search_notes` supports `query`, `limit`, `include_content`, and `tag_id`.
-- `anchor_get_note` supports `note_id` and `include_content`.
+- `anchor_get_note` supports `note_id` and `include_content` (default `false`). Content is returned as an allow-listed field, never as the raw upstream object.
 - `anchor_list_tags` takes no input.
 - `anchor_list_attachments` returns metadata only and does not download attachment bytes.
 
@@ -346,7 +354,7 @@ Avoid or gate destructive tools:
 ## Security
 
 - Store `ANCHOR_TOKEN` only in the Docker stack environment or `.env`; do not bake it into the image.
-- Add a separate `ANCHOR_MCP_TOKEN` for calls from the tunnel client to `anchor-mcp`.
+- Set a required `ANCHOR_MCP_TOKEN` for calls from the tunnel client to `anchor-mcp`; a blank or missing value stops startup.
 - Bind the MCP server to the container network only; do not add Traefik labels unless intentionally exposing it.
 - Keep tools narrow and typed. Do not allow callers to choose arbitrary Anchor API paths.
 - Log request metadata, not note content or tokens.
