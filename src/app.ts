@@ -2,6 +2,7 @@ import express, { type Request, type Response, type NextFunction } from "express
 import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { StreamableHTTPServerTransport } from "@modelcontextprotocol/sdk/server/streamableHttp.js";
 import { z } from "zod";
+import { isValidBearer } from "./auth.js";
 import { AnchorClient } from "./anchorClient.js";
 import type { Config } from "./config.js";
 import { shapeAnchorError } from "./errors.js";
@@ -19,7 +20,7 @@ export function createMcpServer(anchor: AnchorClient): McpServer {
         limit: z.number().int().min(1).max(200).default(50),
         offset: z.number().int().min(0).max(199).default(0),
         include_content: z.boolean().default(false),
-        tag_id: z.string().optional(),
+        tag_id: z.string().min(1).max(256).optional(),
       },
     },
     async ({ limit, offset, include_content: includeContent, tag_id: tagId }) => {
@@ -34,10 +35,10 @@ export function createMcpServer(anchor: AnchorClient): McpServer {
       title: "Search Anchor notes",
       description: "Search Anchor notes by title or content using Anchor's built-in search query.",
       inputSchema: {
-        query: z.string().min(1),
+        query: z.string().min(1).max(256),
         limit: z.number().int().min(1).max(200).default(25),
         include_content: z.boolean().default(false),
-        tag_id: z.string().optional(),
+        tag_id: z.string().min(1).max(256).optional(),
       },
     },
     async ({ query, limit, include_content: includeContent, tag_id: tagId }) => {
@@ -52,7 +53,7 @@ export function createMcpServer(anchor: AnchorClient): McpServer {
       title: "Get Anchor note",
       description: "Get a summary of one Anchor note by ID. Content is opt-in.",
       inputSchema: {
-        note_id: z.string().min(1),
+        note_id: z.string().min(1).max(256),
         include_content: z.boolean().default(false),
       },
     },
@@ -81,7 +82,7 @@ export function createMcpServer(anchor: AnchorClient): McpServer {
       title: "List Anchor note attachments",
       description: "List attachment metadata for a note. Does not download file contents.",
       inputSchema: {
-        note_id: z.string().min(1),
+        note_id: z.string().min(1).max(256),
       },
     },
     async ({ note_id: noteId }) => {
@@ -133,12 +134,13 @@ export function createApp(config: Config, anchor: AnchorClient) {
   return app;
 
   function authenticateMcp(req: Request, res: Response, next: NextFunction): void {
-    if (!config.mcpToken) {
-      next();
-      return;
-    }
     const header = req.header("authorization") ?? "";
-    if (header !== `Bearer ${config.mcpToken}`) {
+    if (!isValidBearer(header, config.mcpToken)) {
+      console.warn("anchor-mcp rejected request", {
+        method: req.method,
+        path: req.originalUrl.split("?")[0],
+        status: 401,
+      });
       res.status(401).json({ error: "Invalid MCP token" });
       return;
     }

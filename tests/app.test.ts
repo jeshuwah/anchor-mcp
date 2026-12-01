@@ -1,6 +1,6 @@
 import { StreamableHTTPServerTransport } from "@modelcontextprotocol/sdk/server/streamableHttp.js";
 import request from "supertest";
-import { describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import { createApp, createMcpServer } from "../src/app.js";
 import type { Config } from "../src/config.js";
 
@@ -21,6 +21,10 @@ function post(app: ReturnType<typeof createApp>) {
   return request(app).post("/mcp").set("Authorization", "Bearer mcp-secret")
     .set("Accept", "application/json, text/event-stream").send(initialize);
 }
+
+afterEach(() => {
+  vi.restoreAllMocks();
+});
 
 describe("createMcpServer", () => {
   it("creates independent servers so requests cannot share a transport", async () => {
@@ -66,5 +70,25 @@ describe("createApp", () => {
     expect(res.status).toBe(200);
     expect(res.text).not.toContain("bob@example.com");
     expect(res.text).not.toContain("secret");
+  });
+
+  it("rejects an overlong note id before calling Anchor", async () => {
+    const app = createApp(config, {} as any);
+    const res = await request(app).post("/mcp").set("Authorization", "Bearer mcp-secret")
+      .set("Accept", "application/json, text/event-stream")
+      .send({ jsonrpc: "2.0", id: 3, method: "tools/call",
+        params: { name: "anchor_get_note", arguments: { note_id: "x".repeat(300) } } });
+    expect(res.status).toBe(200);
+    expect(res.text).toMatch(/256/);
+  });
+
+  it("logs auth failures without the token", async () => {
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+    const app = createApp(config, {} as any);
+    await request(app).post("/mcp").set("Authorization", "Bearer mcp-secret-extra").send(initialize);
+
+    expect(warn).toHaveBeenCalled();
+    expect(JSON.stringify(warn.mock.calls)).toContain("/mcp");
+    expect(JSON.stringify(warn.mock.calls)).not.toContain("mcp-secret");
   });
 });
