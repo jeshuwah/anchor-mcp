@@ -1,7 +1,7 @@
 export interface Config {
   anchorBaseUrl: string;
   anchorToken: string;
-  mcpToken?: string;
+  mcpToken: string;
   host: string;
   port: number;
 }
@@ -29,7 +29,7 @@ export function loadConfig(): Config {
   return {
     anchorBaseUrl: (process.env.ANCHOR_BASE_URL ?? "http://anchor:3000").replace(/\/+$/, ""),
     anchorToken: requiredEnv("ANCHOR_TOKEN"),
-    mcpToken: process.env.ANCHOR_MCP_TOKEN,
+    mcpToken: requiredEnv("ANCHOR_MCP_TOKEN"),
     host: process.env.HOST ?? "0.0.0.0",
     port: parsePort(process.env.PORT),
   };
