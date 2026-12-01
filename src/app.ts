@@ -2,8 +2,9 @@ import express, { type Request, type Response, type NextFunction } from "express
 import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { StreamableHTTPServerTransport } from "@modelcontextprotocol/sdk/server/streamableHttp.js";
 import { z } from "zod";
-import { AnchorApiError, AnchorClient } from "./anchorClient.js";
+import { AnchorClient } from "./anchorClient.js";
 import type { Config } from "./config.js";
+import { shapeAnchorError } from "./errors.js";
 import { jsonText, shapeAttachments, shapeNote, shapeTags, summarizeNote } from "./shape.js";
 
 export function createMcpServer(anchor: AnchorClient): McpServer {
@@ -124,8 +125,9 @@ export function createApp(config: Config, anchor: AnchorClient) {
   });
 
   app.use((error: unknown, _req: Request, res: Response, _next: NextFunction) => {
-    const shaped = shapeError(error);
-    res.status(shaped.status).json({ error: shaped.message, details: shaped.details });
+    const shaped = shapeAnchorError(error);
+    console.error("anchor-mcp request failed", { status: shaped.status, name: error instanceof Error ? error.name : "unknown" });
+    res.status(shaped.status).json({ error: shaped.message });
   });
 
   return app;
@@ -150,12 +152,3 @@ function textResult(value: unknown) {
   };
 }
 
-function shapeError(error: unknown): { status: number; message: string; details?: string } {
-  if (error instanceof AnchorApiError) {
-    return { status: 502, message: error.message, details: error.body };
-  }
-  if (error instanceof Error) {
-    return { status: 500, message: error.message };
-  }
-  return { status: 500, message: "Unknown error" };
-}
