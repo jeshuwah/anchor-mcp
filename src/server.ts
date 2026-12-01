@@ -50,10 +50,10 @@ server.registerTool(
   "anchor_get_note",
   {
     title: "Get Anchor note",
-    description: "Get one Anchor note by ID. Includes raw Anchor content by default.",
+    description: "Get a summary of one Anchor note by ID. Content is opt-in.",
     inputSchema: {
       note_id: z.string().min(1),
-      include_content: z.boolean().default(true),
+      include_content: z.boolean().default(false),
     },
   },
   async ({ note_id: noteId, include_content: includeContent }) => {
